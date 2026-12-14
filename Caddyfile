@@ -1,0 +1,123 @@
+{
+	email {$ACME_EMAIL}
+	admin {$CADDY_ADMIN}
+
+	servers {
+		{$CADDY_METRICS}
+		{$CADDY_LOG_CREDENTIALS}
+	}
+
+	log {
+		output {$CADDY_LOG_OUTPUT}
+		format {$CADDY_LOG_FORMAT}
+		level {$CADDY_LOG_LEVEL}
+	}
+}
+
+(blocked) {
+	respond {args.0} "{$CADDY_BLOCKED_MESSAGE}" {$CADDY_BLOCKED_STATUS} {
+		close
+	}
+}
+
+# OpenAI-compatible inference routing. Shared by the `public` and `openapi`
+# exposure modes.
+(api_routes) {
+	@embeddings {
+		path {$EMBEDDINGS_PUBLIC_PATH}
+	}
+	handle @embeddings {
+		reverse_proxy {$INFINITY_UPSTREAM}
+	}
+
+	@openai_v1 {
+		path {$OPENAI_PUBLIC_PREFIX} {$OPENAI_PUBLIC_PREFIX}/*
+	}
+	handle @openai_v1 {
+		# Magnitude exposes OpenAI-compatible routes under {$MAGNITUDE_API_PREFIX}.
+		uri path_regexp ^{$OPENAI_PUBLIC_PREFIX} {$MAGNITUDE_API_PREFIX}
+		reverse_proxy {$MAGNITUDE_UPSTREAM} {
+			header_up {$MAGNITUDE_AUTH_HEADER} "{$MAGNITUDE_AUTH_SCHEME} {env.MAGNITUDE_NETWORK_KEY}"
+			header_up -X-Api-Key
+		}
+	}
+}
+
+# public: browser app + inference API on the public domain.
+(public) {
+	# Browser-app paths are exempt from the Bearer key above, but require HTTP
+	# Basic auth instead: username `apikey` (hardcoded), password =
+	# CADDY_INBOUND_KEY (the Endpoint API Key). CADDY_BASIC_AUTH_TOKEN is
+	# base64("apikey:" + CADDY_INBOUND_KEY), derived by scripts/install.sh on
+	# every run so it stays in sync with the endpoint key. Requests already
+	# carrying Magnitude's network key (the app's own inference calls) pass
+	# through untouched; Magnitude validates that key itself.
+	@browser_app {
+		path {$CADDY_AUTH_EXEMPT_PATHS}
+	}
+
+	@browser_unauthenticated {
+		path {$CADDY_AUTH_EXEMPT_PATHS}
+		not header Authorization "Basic {env.CADDY_BASIC_AUTH_TOKEN}"
+		not header Authorization "Bearer {env.MAGNITUDE_NETWORK_KEY}"
+		not header X-Api-Key "{env.MAGNITUDE_NETWORK_KEY}"
+	}
+
+	handle @browser_unauthenticated {
+		header WWW-Authenticate "Basic realm=\"Magnitude\""
+		respond "Authentication Required" 401 {
+			close
+		}
+	}
+
+	handle @browser_app {
+		reverse_proxy {$MAGNITUDE_UPSTREAM}
+	}
+
+	import api_routes
+
+	handle {
+		reverse_proxy {$MAGNITUDE_UPSTREAM}
+	}
+}
+
+# openapi: public inference API only. The browser app is not served on the
+# public domain; use the loopback-only Magnitude host port instead.
+(openapi) {
+	import api_routes
+
+	handle {
+		respond "Not Found" 404 {
+			close
+		}
+	}
+}
+
+# internal: Caddy is not started by scripts/install.sh. Refuse to serve if it is
+# started manually, so the public domain never exposes an internal-only stack.
+(internal) {
+	respond "Internal-only deployment: use the Magnitude host port" 503 {
+		close
+	}
+}
+
+{$PUBLIC_HOSTNAME} {
+	header -Server
+
+	@apikey {
+		not path {$CADDY_AUTH_EXEMPT_PATHS}
+		not header {$CADDY_AUTH_HEADER} "{$CADDY_AUTH_SCHEME} {env.CADDY_INBOUND_KEY}"
+	}
+
+	handle @apikey {
+		import blocked @apikey
+	}
+
+	# Selected by scripts/install.sh via EXPOSURE_MODE.
+	import {$EXPOSURE_MODE:public}
+}
+
+* {
+	header -Server
+	redir "{env.WILDCARD_REDIRECT_URL}" {$WILDCARD_REDIRECT_CODE}
+}

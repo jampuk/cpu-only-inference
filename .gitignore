@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+*.tmp
+*.tmp.*
+*.bak
+*.bak.*
+*.backup
+*.log
+.docker-compose.generated.yml
+
+# Local tooling
+__pycache__/

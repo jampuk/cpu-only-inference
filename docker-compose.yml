@@ -1,0 +1,120 @@
+volumes:
+  caddy_data:
+    name: ${CADDY_DATA_VOLUME:-caddy_data}
+  caddy_config:
+    name: ${CADDY_CONFIG_VOLUME:-caddy_config}
+  magnitude_data:
+    name: ${MAGNITUDE_DATA_VOLUME:-magnitude_data}
+
+networks:
+  reverse-proxy:
+    name: ${DOCKER_NETWORK_NAME:-reverse-proxy}
+    driver: ${DOCKER_NETWORK_DRIVER:-bridge}
+
+services:
+  infinity:
+    container_name: ${INFINITY_CONTAINER_NAME:-infinity}
+    image: ${INFINITY_IMAGE:-michaelf34/infinity:latest}
+    environment:
+      INFINITY_MODEL_ID: ${EMBEDDING_MODEL:?EMBEDDING_MODEL is required}
+      INFINITY_SERVED_MODEL_NAME: ${INFINITY_SERVED_MODEL_NAME:-text-embedding-3-small}
+      INFINITY_REVISION: ${INFINITY_REVISION-}
+      INFINITY_DTYPE: ${INFINITY_DTYPE:-bfloat16}
+      INFINITY_ANONYMOUS_USAGE_STATS: ${INFINITY_ANONYMOUS_USAGE_STATS:-0}
+      DO_NOT_TRACK: ${DO_NOT_TRACK:-1}
+      INFINITY_LOG_LEVEL: ${INFINITY_LOG_LEVEL:-debug}
+      INFINITY_BATCH_SIZE: ${INFINITY_BATCH_SIZE:-32}
+      INFINITY_TRUST_REMOTE_CODE: ${INFINITY_TRUST_REMOTE_CODE:-true}
+      INFINITY_MODEL_WARMUP: ${INFINITY_MODEL_WARMUP:-true}
+      INFINITY_VECTOR_DISK_CACHE: ${INFINITY_VECTOR_DISK_CACHE:-false}
+      INFINITY_ENGINE: ${INFINITY_ENGINE:-torch}
+      INFINITY_DEVICE: ${INFINITY_DEVICE:-cpu}
+      INFINITY_DEVICE_ID: ${INFINITY_DEVICE_ID-}
+      INFINITY_LENGTHS_VIA_TOKENIZE: ${INFINITY_LENGTHS_VIA_TOKENIZE:-false}
+      INFINITY_EMBEDDING_DTYPE: ${INFINITY_EMBEDDING_DTYPE:-float32}
+      INFINITY_POOLING_METHOD: ${INFINITY_POOLING_METHOD:-auto}
+      INFINITY_COMPILE: ${INFINITY_COMPILE:-false}
+      INFINITY_BETTERTRANSFORMER: ${INFINITY_BETTERTRANSFORMER:-false}
+      INFINITY_PRELOAD_ONLY: ${INFINITY_PRELOAD_ONLY:-false}
+      INFINITY_HOST: ${INFINITY_HOST:-0.0.0.0}
+      INFINITY_PORT: ${INFINITY_PORT:-8080}
+      INFINITY_URL_PREFIX: ${INFINITY_URL_PREFIX:-/v1}
+      INFINITY_REDIRECT_SLASH: ${INFINITY_REDIRECT_SLASH:-/docs}
+      INFINITY_PERMISSIVE_CORS: ${INFINITY_PERMISSIVE_CORS:-false}
+      INFINITY_PROXY_ROOT_PATH: ${INFINITY_PROXY_ROOT_PATH-}
+      INFINITY_QUEUE_SIZE: ${INFINITY_QUEUE_SIZE:-32000}
+      INFINITY_MAX_CLIENT_BATCH_SIZE: ${INFINITY_MAX_CLIENT_BATCH_SIZE:-2048}
+      INFINITY_ONNX_DISABLE_OPTIMIZE: ${INFINITY_ONNX_DISABLE_OPTIMIZE:-false}
+      INFINITY_ONNX_DO_NOT_PREFER_QUANTIZED: ${INFINITY_ONNX_DO_NOT_PREFER_QUANTIZED:-false}
+    expose:
+      - ${INFINITY_PORT:-8080}
+    networks:
+      - reverse-proxy
+    command: v2
+    # 1. Elevate capability constraints to allow privilege requests for arch_prctl (AMX tiles)
+    cap_add:
+      - SYS_ADMIN
+    restart: ${INFINITY_RESTART_POLICY:-always}
+  magnitude:
+    container_name: ${MAGNITUDE_CONTAINER_NAME:-magnitude}
+    image: ${MAGNITUDE_IMAGE:-magnitudedev/magnitude}
+    # Pin a release tag instead of `latest` for a reproducible production server.
+    restart: ${MAGNITUDE_RESTART_POLICY:-unless-stopped}
+    expose:
+      - 10100
+    # Direct host access for the browser app. Loopback-only by default so the
+    # public surface stays behind Caddy; set MAGNITUDE_BIND_ADDRESS to an
+    # internal/LAN address to make it reachable from the internal network.
+    ports:
+      - "${MAGNITUDE_BIND_ADDRESS:-127.0.0.1}:${MAGNITUDE_HOST_PORT:-10100}:10100"
+    networks:
+      - reverse-proxy
+    volumes:
+      - magnitude_data:/data
+    environment:
+      MAGNITUDE_NETWORK_KEY: ${MAGNITUDE_NETWORK_KEY:?MAGNITUDE_NETWORK_KEY is required}
+      MAGNITUDE_ALLOWED_HOSTS: ${MAGNITUDE_ALLOWED_HOSTS:-${PUBLIC_HOSTNAME:-inference.example.com}}
+    mem_limit: ${MAGNITUDE_MEM_LIMIT:-0} # 0 preserves unconstrained; size only after checking model requirements.
+    # CPU-only: no GPU devices, NVIDIA reservations, or other GPU runtime flags.
+  caddy:
+    container_name: ${CADDY_CONTAINER_NAME:-caddy}
+    image: ${CADDY_IMAGE:-caddy:2-alpine}
+    environment:
+      EXPOSURE_MODE: ${EXPOSURE_MODE:-public}
+      PUBLIC_HOSTNAME: ${PUBLIC_HOSTNAME:-inference.example.com}
+      ACME_EMAIL: ${ACME_EMAIL:-hello@example.com}
+      CADDY_ADMIN: ${CADDY_ADMIN:-0.0.0.0:2019}
+      CADDY_LOG_OUTPUT: ${CADDY_LOG_OUTPUT:-stderr}
+      CADDY_LOG_FORMAT: ${CADDY_LOG_FORMAT:-console}
+      CADDY_LOG_LEVEL: ${CADDY_LOG_LEVEL:-FATAL}
+      CADDY_METRICS: ${CADDY_METRICS-metrics}
+      CADDY_LOG_CREDENTIALS: ${CADDY_LOG_CREDENTIALS-}
+      CADDY_BLOCKED_MESSAGE: ${CADDY_BLOCKED_MESSAGE:-Valid API Key Required}
+      CADDY_BLOCKED_STATUS: ${CADDY_BLOCKED_STATUS:-403}
+      CADDY_INBOUND_KEY: ${CADDY_INBOUND_KEY:?CADDY_INBOUND_KEY is required}
+      CADDY_AUTH_HEADER: ${CADDY_AUTH_HEADER:-Authorization}
+      CADDY_AUTH_SCHEME: ${CADDY_AUTH_SCHEME:-Bearer}
+      CADDY_AUTH_EXEMPT_PATHS: "${CADDY_AUTH_EXEMPT_PATHS:-/ /assets/* /favicon.svg /auth /auth/* /rpc /inference /inference/* /health}"
+      CADDY_BASIC_AUTH_TOKEN: ${CADDY_BASIC_AUTH_TOKEN:?CADDY_BASIC_AUTH_TOKEN is required (derived from CADDY_INBOUND_KEY by scripts/install.sh)}
+      EMBEDDINGS_PUBLIC_PATH: ${EMBEDDINGS_PUBLIC_PATH:-/v1/embeddings}
+      INFINITY_UPSTREAM: ${INFINITY_UPSTREAM:-infinity:8080}
+      OPENAI_PUBLIC_PREFIX: ${OPENAI_PUBLIC_PREFIX:-/v1}
+      MAGNITUDE_API_PREFIX: ${MAGNITUDE_API_PREFIX:-/inference/v1}
+      MAGNITUDE_UPSTREAM: ${MAGNITUDE_UPSTREAM:-magnitude:10100}
+      MAGNITUDE_AUTH_HEADER: ${MAGNITUDE_AUTH_HEADER:-Authorization}
+      MAGNITUDE_AUTH_SCHEME: ${MAGNITUDE_AUTH_SCHEME:-Bearer}
+      WILDCARD_REDIRECT_URL: ${WILDCARD_REDIRECT_URL:-https://example.com/?utm_source=website&utm_medium=redirection&utm_campaign=caddy}
+      WILDCARD_REDIRECT_CODE: ${WILDCARD_REDIRECT_CODE:-temporary}
+      MAGNITUDE_NETWORK_KEY: ${MAGNITUDE_NETWORK_KEY}
+    volumes:
+      - ${CADDYFILE_HOST_PATH:-./Caddyfile}:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+      - ${LOCALTIME_PATH:-/etc/localtime}:/etc/localtime:ro
+    ports:
+      - ${CADDY_HTTP_BIND_ADDRESS:-0.0.0.0}:${CADDY_HTTP_HOST_PORT:-80}:80
+      - ${CADDY_HTTPS_BIND_ADDRESS:-0.0.0.0}:${CADDY_HTTPS_HOST_PORT:-443}:443
+      - ${CADDY_ADMIN_BIND_ADDRESS:-0.0.0.0}:${CADDY_ADMIN_HOST_PORT:-2019}:2019
+    networks:
+      - reverse-proxy
+    restart: ${CADDY_RESTART_POLICY:-always}
